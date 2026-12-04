@@ -14,6 +14,10 @@ public class GlobalExceptionAdvice implements ExceptionMapper<Throwable> {
 
     @Override
     public Response toResponse(Throwable exception) {
+        Response resolved = DatabaseExceptionResolver.tryResolve(exception);
+        if (resolved != null) {
+            return resolved;
+        }
         ErrorResponse errorResponse = new ErrorResponse(
                 "Внутренняя ошибка сервера",
                 Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(),
