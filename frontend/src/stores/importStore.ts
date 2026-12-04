@@ -171,8 +171,7 @@ export const useImportStore = defineStore('import', () => {
     try {
       await objectsApi.downloadSnapshot(op.id);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Не удалось скачать снапшот файла';
+      const message = err instanceof Error ? err.message : 'Не удалось скачать снапшот файла';
       notificationStore.addToast({
         type: 'error',
         title: 'Ошибка скачивания',

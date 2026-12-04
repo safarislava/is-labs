@@ -1,8 +1,5 @@
 import { ApiError, request } from './httpClient';
-import type {
-  BatchObjectsResponse,
-  ImportOperationPageResponse,
-} from '@/types/batch';
+import type { BatchObjectsResponse, ImportOperationPageResponse } from '@/types/batch';
 import type { ErrorResponse } from '@/types/common';
 
 function resolveDownloadFileName(contentDisposition: string | null, fallback: string): string {
@@ -24,7 +21,6 @@ function resolveDownloadFileName(contentDisposition: string | null, fallback: st
 }
 
 export const objectsApi = {
-
   importFile: (file: File | Blob, fileName?: string): Promise<BatchObjectsResponse> => {
     const formData = new FormData();
     const uploadName = fileName || (file instanceof File ? file.name : 'import.json');
