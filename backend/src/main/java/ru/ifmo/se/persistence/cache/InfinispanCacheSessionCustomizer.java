@@ -29,7 +29,7 @@ public class InfinispanCacheSessionCustomizer implements SessionCustomizer {
         DefaultCacheManager cacheManager = new DefaultCacheManager(globalConfig);
         session.setProperty(DefaultCacheManager.class.getName(), cacheManager);
         session.setProperty(L2CacheLogger.class.getName(), new L2CacheLogger());
-        session.getEventManager().addListener(new CacheShutdownListener(cacheManager));
+        session.getEventManager().addListener(new ShutdownListener(cacheManager));
 
         Configuration cacheConfig = new ConfigurationBuilder()
                 .memory()
@@ -45,23 +45,22 @@ public class InfinispanCacheSessionCustomizer implements SessionCustomizer {
         for (ClassDescriptor descriptor : session.getDescriptors().values()) {
             if (!descriptor.isAggregateDescriptor() && descriptor.getJavaClass() != null) {
                 cacheManager.defineConfiguration(descriptor.getJavaClass().getName(), cacheConfig);
+                descriptor.getCachePolicy().setIdentityMapClass(InfinispanIdentityMap.class);
                 descriptor.getCachePolicy().setCacheInterceptorClass(InfinispanCacheInterceptor.class);
             }
         }
     }
-}
 
-@SuppressWarnings("PMD.CloseResource")
-final class CacheShutdownListener extends SessionEventAdapter {
+    private static final class ShutdownListener extends SessionEventAdapter {
+        private final DefaultCacheManager cacheManager;
 
-    private final DefaultCacheManager cacheManager;
+        private ShutdownListener(DefaultCacheManager cacheManager) {
+            this.cacheManager = cacheManager;
+        }
 
-    CacheShutdownListener(DefaultCacheManager cacheManager) {
-        this.cacheManager = cacheManager;
-    }
-
-    @Override
-    public void postLogout(SessionEvent event) {
-        cacheManager.stop();
+        @Override
+        public void postLogout(SessionEvent event) {
+            cacheManager.stop();
+        }
     }
 }
