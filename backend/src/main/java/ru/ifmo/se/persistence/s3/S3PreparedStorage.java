@@ -2,9 +2,15 @@ package ru.ifmo.se.persistence.s3;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import ru.ifmo.se.application.exception.SnapshotCommitException;
+import ru.ifmo.se.application.exception.SnapshotEtagMismatchException;
+import ru.ifmo.se.application.exception.SnapshotNotFoundException;
+import ru.ifmo.se.application.exception.SnapshotSizeMismatchException;
+import ru.ifmo.se.application.exception.SnapshotVerifyException;
 import ru.ifmo.se.application.exception.StorageException;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import javax.transaction.xa.Xid;
 
@@ -17,47 +23,53 @@ class S3PreparedStorage {
     private S3ObjectClient objectClient;
 
     String stage(Xid xid, PreparedUpload upload) {
-        String preparedKey = buildObjectKey(xid, upload.fileName());
+        String preparedKey = buildTransactionPrefix(xid) + upload.fileName();
         try {
-            objectClient.putAndVerify(
+            Optional<String> expectedEtag = objectClient.put(
                     preparedKey,
                     upload.content(),
                     upload.contentType(),
                     Map.of(META_FINAL_KEY, upload.finalKey())
             );
+            verify(preparedKey, (long) upload.content().length, expectedEtag);
             return preparedKey;
         } catch (StorageException e) {
-            objectClient.deleteQuietly(preparedKey);
+            deleteQuietly(preparedKey);
             throw e;
         }
     }
 
-    void promote(Xid xid, String knownPreparedKey, PreparedUpload upload) {
+    boolean promote(Xid xid, String knownPreparedKey, PreparedUpload upload) {
         String preparedKey = knownPreparedKey != null
                 ? knownPreparedKey
-                : objectClient.findFirstKey(buildTransactionPrefix(xid));
+                : objectClient.listKeys(buildTransactionPrefix(xid)).stream().findFirst().orElse(null);
         if (preparedKey == null) {
-            return;
+            return upload != null && objectClient.head(upload.finalKey()).isPresent();
         }
 
-        String targetKey;
-        String targetContentType;
-        if (upload != null) {
-            targetKey = upload.finalKey();
-            targetContentType = upload.contentType();
-        } else {
-            S3ObjectClient.ObjectMetadata metadata = objectClient.getObjectMetadata(preparedKey);
-            targetKey = metadata.userMetadata().get(META_FINAL_KEY);
-            targetContentType = S3SnapshotNaming.resolveContentType(metadata.contentType());
+        Optional<TargetObject> targetOpt = resolveTarget(preparedKey, upload);
+        if (targetOpt.isEmpty()) {
+            return false;
         }
-        objectClient.moveObject(preparedKey, targetKey, targetContentType);
+
+        TargetObject target = targetOpt.get();
+        try {
+            Optional<String> copiedEtag = objectClient.copy(preparedKey, target.key(), target.contentType());
+            verify(target.key(), target.expectedLength(), copiedEtag);
+            objectClient.delete(preparedKey);
+        } catch (SnapshotNotFoundException e) {
+            verify(target.key(), target.expectedLength(), Optional.empty());
+        }
+        return true;
     }
 
     void abort(Xid xid, String knownPreparedKey) {
         if (knownPreparedKey != null) {
             objectClient.delete(knownPreparedKey);
         } else {
-            objectClient.deleteByPrefix(buildTransactionPrefix(xid));
+            for (String key : objectClient.listKeys(buildTransactionPrefix(xid))) {
+                objectClient.delete(key);
+            }
         }
     }
 
@@ -71,12 +83,49 @@ class S3PreparedStorage {
                 .toArray(Xid[]::new);
     }
 
-    private static String buildTransactionPrefix(Xid xid) {
-        return PREPARED_PREFIX + XidCodec.encode(xid) + "/";
+    private Optional<TargetObject> resolveTarget(String preparedKey, PreparedUpload upload) {
+        if (upload != null) {
+            return Optional.of(new TargetObject(
+                    upload.finalKey(),
+                    upload.contentType(),
+                    (long) upload.content().length
+            ));
+        }
+        return objectClient.head(preparedKey).map(metadata -> {
+            String targetKey = metadata.userMetadata().get(META_FINAL_KEY);
+            if (targetKey == null || targetKey.isBlank()) {
+                throw new SnapshotCommitException(
+                        new IllegalStateException("Missing final-key metadata on prepared object: " + preparedKey));
+            }
+            return new TargetObject(
+                    targetKey,
+                    S3SnapshotNaming.resolveContentType(metadata.contentType()),
+                    metadata.contentLength()
+            );
+        });
     }
 
-    private static String buildObjectKey(Xid xid, String fileName) {
-        return buildTransactionPrefix(xid) + fileName;
+    private void verify(String key, Long expectedLength, Optional<String> expectedEtag) {
+        S3ObjectClient.ObjectMetadata metadata = objectClient.head(key)
+                .orElseThrow(() -> new SnapshotVerifyException(new SnapshotNotFoundException(key)));
+        if (expectedLength != null && !Objects.equals(metadata.contentLength(), expectedLength)) {
+            throw new SnapshotSizeMismatchException();
+        }
+        if (expectedEtag.isPresent() && !Objects.equals(expectedEtag.get(), metadata.eTag())) {
+            throw new SnapshotEtagMismatchException();
+        }
+    }
+
+    @SuppressWarnings("PMD.EmptyCatchBlock")
+    private void deleteQuietly(String key) {
+        try {
+            objectClient.delete(key);
+        } catch (StorageException ignore) {
+        }
+    }
+
+    private static String buildTransactionPrefix(Xid xid) {
+        return PREPARED_PREFIX + XidCodec.encode(xid) + "/";
     }
 
     private static Optional<String> extractEncodedXid(String objectKey) {
@@ -93,5 +142,8 @@ class S3PreparedStorage {
         PreparedUpload {
             content = content.clone();
         }
+    }
+
+    private record TargetObject(String key, String contentType, Long expectedLength) {
     }
 }
