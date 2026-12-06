@@ -32,7 +32,7 @@ public class S3SnapshotStorage implements SnapshotRepository {
 
     @Override
     public SnapshotDownloadResult findSnapshot(String key) {
-        S3ObjectClient.ObjectPayload payload = objectClient.getObject(key);
+        S3ObjectClient.ObjectPayload payload = objectClient.get(key);
         return new SnapshotDownloadResult(
                 payload.content(),
                 S3SnapshotNaming.extractFileName(key),
